@@ -1,0 +1,11 @@
+{
+    "FileVersion": 3,
+    "Version": 2,
+    "VersionName": "2.0",
+    "FriendlyName": "UEEditorQuickBuild",
+    "Description": "选择编译目标，管理岗位配置并启动编辑器。入口为插件目录的 BuildCMD.bat。",
+    "Category": "Developer Tools",
+    "CanContainContent": false,
+    "EnabledByDefault": false,
+    "SupportedTargetPlatforms": [ "Win64" ]
+}
