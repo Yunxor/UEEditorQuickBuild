@@ -20,7 +20,7 @@ function Read-QBJsonNode($Cursor) {
             $child = Read-QBJsonNode $Cursor
             $node.Items.Add($child)
             if ($object) { $node.Fields[$key] = $child }
-            if ($Cursor.Tokens[$Cursor.Index].Value -eq ',') { $Cursor.Index++ }
+            if ($Cursor.Tokens[$Cursor.Index].Value -eq ',') { $child.Comma = $Cursor.Tokens[$Cursor.Index++].Index }
             elseif ($Cursor.Tokens[$Cursor.Index].Value -ne $close) { throw 'JSONC 缺少分隔符。' }
         }
         $node.End = $Cursor.Tokens[$Cursor.Index++].Index + 1
@@ -109,15 +109,40 @@ function Update-QBVSCodeFile([string]$File, [string]$ProjectFile, [string]$Disab
         $managed = $argsNode.Items | Where-Object { $_.Value -match '^-CmdLineFile=Saved/UEEditorQuickBuild/(?:ActiveEditor|IDE/VSCode-[0-9a-f]+)\.txt$' } | Select-Object -First 1
         $argument = '-CmdLineFile=' + $relative
         $quoted = ConvertTo-Json $argument -Compress
+        $priorCount = $edits.Count
+        $append = [Collections.Generic.List[string]]::new()
         if ($managed) {
             if ($managed.Value -cne $argument) { $edits.Add(@{ At = $managed.Start; Size = $managed.End - $managed.Start; Text = $quoted }) }
         } elseif ($disable.Count) {
             # FParse 采用第一次出现的名单。保留用户原参数，在它之前展开已合并的名单。
             $edits.Add(@{ At = $disable[0].Start; Size = 0; Text = $quoted + ', ' })
         } else {
-            $last = $argsNode.Items[$argsNode.Items.Count - 1]
-            $edits.Add(@{ At = $last.End; Size = 0; Text = ', ' + $quoted })
+            $append.Add($quoted)
         }
+        $configuration = 'Development'
+        if ($program -match '-Win64-(DebugGame|Debug|Development|Test|Shipping)\.exe$') { $configuration = $Matches[1] }
+        elseif ($values -contains '-debug') { $configuration = 'DebugGame' }
+        $timing = Get-QBIdeTimingChange $configuration $values
+        if ($timing.Start -lt 0) {
+            foreach ($arg in $timing.Arguments) { $append.Add((ConvertTo-Json $arg -Compress)) }
+        } elseif ($timing.Arguments.Count) {
+            $path = $argsNode.Items[$timing.Start+1]
+            $edits.Add(@{ At = $path.Start; Size = $path.End - $path.Start; Text = (ConvertTo-Json $timing.Arguments[1] -Compress) })
+        } else {
+            $tail = $timing.Start + 4 -eq $argsNode.Items.Count
+            for ($i = $timing.Start; $i -lt $timing.Start + 4; $i++) {
+                $node = $argsNode.Items[$i]
+                $edits.Add(@{ At = $node.Start; Size = $node.End - $node.Start; Text = '' })
+                # 删除每项自己的分隔符，保留值之间用户添加的 JSONC 注释及原有尾逗号习惯。
+                $separator = if ($tail) { $argsNode.Items[$i-1].Comma } else { $node.Comma }
+                $edits.Add(@{ At = $separator; Size = 1; Text = '' })
+            }
+        }
+        if ($append.Count) {
+            $last = $argsNode.Items[$argsNode.Items.Count - 1]
+            $edits.Add(@{ At = $last.End; Size = 0; Text = ', ' + ($append -join ', ') })
+        }
+        if ($edits.Count -gt $priorCount) { $counts.Updated++ }
     }
     if ($edits.Count) {
         $updated = $text
@@ -131,7 +156,6 @@ function Update-QBVSCodeFile([string]$File, [string]$ProjectFile, [string]$Disab
             [IO.File]::WriteAllText($temp,$updated,$encoding)
             [IO.File]::Replace($temp,$File,[Management.Automation.Language.NullString]::Value)
         } finally { $guard.Dispose() }
-        $counts.Updated = $edits.Count
     }
     return $counts
 }

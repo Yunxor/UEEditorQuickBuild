@@ -1,5 +1,5 @@
 ﻿# 仅改 Rider 已经保存的本地编辑器参数。编辑配置中的其他启动方式和工作区中的调试状态要按原文保留。
-function Merge-QBRiderArguments([string]$Mandatory, [string]$Custom, [string]$DisableFile, [string]$ModulesFile) {
+function Merge-QBRiderArguments([string]$Mandatory, [string]$Custom, [string]$DisableFile, [string]$ModulesFile, [string]$Configuration) {
     $texts = @($Mandatory, $Custom)
     $plugins = [Collections.Generic.List[string]]::new()
     $switches = [Collections.Generic.List[object]]::new()
@@ -37,6 +37,23 @@ function Merge-QBRiderArguments([string]$Mandatory, [string]$Custom, [string]$Di
     if (!$hasModules) {
         $moduleValue = if ($ModulesFile -match '\s') { '"' + $ModulesFile + '"' } else { $ModulesFile }
         $texts[1] = ($texts[1] + ' -CmdLineFile=' + $moduleValue).TrimStart()
+    }
+    $tokens = @(for ($part = 0; $part -lt $texts.Count; $part++) {
+        foreach ($token in [regex]::Matches($texts[$part], '(?:[^\s"]+|"(?:\\.|[^"\\])*")+')) { [pscustomobject]@{ Part = $part; Match = $token } }
+    })
+    $timing = Get-QBIdeTimingChange $Configuration @($tokens | ForEach-Object { $_.Match.Value })
+    if ($timing.Start -lt 0) {
+        if ($timing.Arguments.Count) { $texts[1] = ($texts[1] + ' ' + ($timing.Arguments -join ' ')).TrimStart() }
+    } elseif ($timing.Arguments.Count) {
+        $path = $tokens[$timing.Start+1]
+        $texts[$path.Part] = $texts[$path.Part].Remove($path.Match.Index, $path.Match.Length).Insert($path.Match.Index, $timing.Arguments[1])
+    } else {
+        for ($i = $timing.Start + 3; $i -ge $timing.Start; $i--) {
+            $owned = $tokens[$i]
+            $start = $owned.Match.Index; $length = $owned.Match.Length
+            if ($start -gt 0 -and $texts[$owned.Part][$start-1] -eq ' ') { $start--; $length++ }
+            $texts[$owned.Part] = $texts[$owned.Part].Remove($start, $length)
+        }
     }
     $texts
 }
@@ -91,7 +108,8 @@ function Update-QBRiderProfiles {
             $uproject = if ($ownerPath -match '\.uproject$') { $ownerPath } else { $argProject }
             if (!$uproject -or ![IO.Path]::IsPathRooted($uproject) -or [IO.Path]::GetFullPath($uproject) -ne $project) { continue }
             $matched++
-            $new = @(Merge-QBRiderArguments $mandatoryValue $customValue $disable $modulesFile)
+            $configuration = ($options.CONFIGURATION.Attribute('value').Value -split '\s+')[0]
+            $new = @(Merge-QBRiderArguments $mandatoryValue $customValue $disable $modulesFile $configuration)
             $priorCount = $changes.Count
             for ($i = 0; $i -lt 2; $i++) {
                 $node = @($mandatory, $custom)[$i]

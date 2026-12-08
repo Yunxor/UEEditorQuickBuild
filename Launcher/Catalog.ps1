@@ -35,7 +35,7 @@ function Get-QBPluginFiles($Root) {
     }
 }
 
-function Test-QBEditorReference($Reference, [string]$Configuration) {
+function Test-QBEditorReference($Reference, [string]$Configuration, [string]$TargetType = 'Editor', [string]$Platform = 'Win64') {
     Set-StrictMode -Off
     if (!$Reference.Enabled) { return $false }
     $platforms = $Reference.PlatformAllowList
@@ -44,37 +44,38 @@ function Test-QBEditorReference($Reference, [string]$Configuration) {
     if (!$targets) { $targets = $Reference.WhitelistTargets }
     $configurations = $Reference.TargetConfigurationAllowList
     if (!$configurations) { $configurations = $Reference.WhitelistTargetConfigurations }
-    return (((!$platforms -and !$Reference.HasExplicitPlatforms) -or $platforms -contains 'Win64') -and (!$targets -or $targets -contains 'Editor') -and
+    return (((!$platforms -and !$Reference.HasExplicitPlatforms) -or $platforms -contains $Platform) -and (!$targets -or $targets -contains $TargetType) -and
         (!$configurations -or $configurations -contains $Configuration) -and $Reference.TargetConfigurationDenyList -notcontains $Configuration -and
         $Reference.BlacklistTargetConfigurations -notcontains $Configuration -and
-        $Reference.PlatformDenyList -notcontains 'Win64' -and $Reference.BlacklistPlatforms -notcontains 'Win64' -and
-        $Reference.TargetDenyList -notcontains 'Editor' -and $Reference.BlacklistTargets -notcontains 'Editor')
+        $Reference.PlatformDenyList -notcontains $Platform -and $Reference.BlacklistPlatforms -notcontains $Platform -and
+        $Reference.TargetDenyList -notcontains $TargetType -and $Reference.BlacklistTargets -notcontains $TargetType)
 }
 
-function Get-QBCatalog($Environment, [string]$Target, [string]$Configuration = 'Development') {
+function Get-QBCatalog($Environment, [string]$Target, [string]$Configuration = 'Development', [string]$TargetType = 'Editor', [string]$Platform = 'Win64') {
     Set-StrictMode -Off
     $project = Read-QBDescriptor $Environment.ProjectFile
     $projectDir = $Environment.ProjectDir.TrimEnd('\', '/')
     $engineDir = Join-Path $Environment.EngineRoot 'Engine'
+    $platformFolder = if ($Platform -eq 'Win64') { 'Windows' } else { $Platform }
     $roots = [ordered]@{
-        Engine = @((Join-Path $engineDir 'Plugins'), (Join-Path $engineDir 'Platforms/Windows/Plugins'))
-        Project = @((Join-Path $projectDir 'Plugins'), (Join-Path $projectDir 'Platforms/Windows/Plugins'), (Join-Path $projectDir 'Mods'))
+        Engine = @((Join-Path $engineDir 'Plugins'), (Join-Path $engineDir "Platforms/$platformFolder/Plugins"))
+        Project = @((Join-Path $projectDir 'Plugins'), (Join-Path $projectDir "Platforms/$platformFolder/Plugins"), (Join-Path $projectDir 'Mods'))
     }
     foreach ($dir in $project.AdditionalPluginDirectories) {
         $roots.Project += [IO.Path]::GetFullPath([IO.Path]::Combine($projectDir, $dir))
     }
 
     $settings = @{}
-    foreach ($reference in $project.Plugins) { $settings[$reference.Name] = (Test-QBEditorReference $reference $Configuration) -and $reference.TargetsToExplicitlyLoad -notcontains 'Editor' }
+    foreach ($reference in $project.Plugins) { $settings[$reference.Name] = (Test-QBEditorReference $reference $Configuration $TargetType $Platform) -and $reference.TargetsToExplicitlyLoad -notcontains $TargetType }
     $allowEngineDefaults = !$project.DisableEnginePluginsByDefault
     $built = @{}
-    $receiptDirectory = Join-Path $projectDir 'Binaries/Win64'
+    $receiptDirectory = Join-Path $projectDir "Binaries/$Platform"
     $projectName = [IO.Path]::GetFileNameWithoutExtension($Environment.ProjectFile)
     $receiptFiles = @(Get-ChildItem -LiteralPath $receiptDirectory -Filter '*.target' -File -ErrorAction SilentlyContinue |
         Sort-Object @{ Expression = { $_.BaseName -eq "${projectName}Editor" }; Descending = $true }, LastWriteTime -Descending)
     foreach ($file in $receiptFiles) {
         $receipt = Read-QBDescriptor $file.FullName
-        if ($receipt.TargetType -ne 'Editor' -or $receipt.Platform -ne 'Win64' -or $receipt.Configuration -ne $Configuration -or ($Target -and $receipt.TargetName -ne $Target)) { continue }
+        if ($receipt.TargetType -ne $TargetType -or $receipt.Platform -ne $Platform -or $receipt.Configuration -ne $Configuration -or ($Target -and $receipt.TargetName -ne $Target)) { continue }
         foreach ($name in $receipt.BuildPlugins) { $built[$name] = $true }
         foreach ($entry in $receipt.Plugins) { $settings[$entry.Name] = [bool]$entry.Enabled }
         foreach ($entry in $receipt.AdditionalProperties) {
@@ -134,18 +135,23 @@ function Get-QBCatalog($Environment, [string]$Target, [string]$Configuration = '
                 $enabled = if ($settings.ContainsKey($name)) { $settings[$name] } else { [bool]$default }
                 $required = [Collections.Generic.List[string]]::new()
                 $optional = [Collections.Generic.List[string]]::new()
+                $links = [Collections.Generic.List[object]]::new()
                 foreach ($ref in $description.Plugins) {
-                    if (!(Test-QBEditorReference $ref $Configuration)) { continue }
+                    $active = (Test-QBEditorReference $ref $Configuration $TargetType $Platform) -and (!$ref.Optional -or !$built.Count -or $built.ContainsKey($ref.Name))
+                    $links.Add([pscustomobject]@{ Name = $ref.Name; Kind = $(if ($ref.Optional) { 'Optional' } else { 'Required' }); Active = $active })
+                    if (!$active) { continue }
                     if (!$ref.Optional) { $required.Add($ref.Name) }
-                    elseif (!$built.Count -or $built.ContainsKey($ref.Name)) { $optional.Add($ref.Name) }
+                    else { $optional.Add($ref.Name) }
                 }
                 $modules = @(foreach ($module in $description.Modules) {
                     $phase = if ($module.LoadingPhase) { $module.LoadingPhase } else { 'Default' }
-                    [pscustomobject]@{ Name = $module.Name; Type = $module.Type; LoadingPhase = $phase; ConfigReference = $configReferences[$module.Name] }
+                    [pscustomobject]@{ Name = $module.Name; Type = $module.Type; LoadingPhase = $phase; ConfigReference = $configReferences[$module.Name]
+                        LockReason = $(if ($configReferences[$module.Name]) { "$($configReferences[$module.Name]) 引用了 $($module.Name) 的脚本类。" } else { '' }) }
                 })
                 $plugins[$name] = [pscustomobject]@{
                     Name = $name; FriendlyName = $(if ($description.FriendlyName) { $description.FriendlyName } else { $name })
-                    Category = $category; Source = $source; Enabled = [bool]$enabled
+                    Category = $category; Source = $source; Enabled = [bool]$enabled; Description = [string]$description.Description
+                    Links = $links; LockReason = [string]($modules | Where-Object LockReason | Select-Object -First 1 -ExpandProperty LockReason)
                     Modules = $modules; Dependencies = $required.ToArray(); OptionalDependencies = $optional.ToArray()
                 }
             }
@@ -164,7 +170,77 @@ function Get-QBCatalog($Environment, [string]$Target, [string]$Configuration = '
             $pending.Enqueue($name)
         }
     }
-    $plugins.Values | Where-Object { $_.Source -eq 'Project' -or $_.Enabled -or $settings.ContainsKey($_.Name) } | Sort-Object Category, Name
+    $plugins.Values | Sort-Object Category, Name
+}
+
+function Add-QBTargetLinks($Catalog, $References, $ProjectModules, [string]$TargetType) {
+    $owners = @{}
+    $modules = @{}
+    foreach ($plugin in $Catalog) {
+        foreach ($module in $plugin.Modules) {
+            $owners[$module.Name] = $plugin
+            $modules[$module.Name] = $module
+        }
+    }
+
+    # 硬依赖可以经过不属于任何插件的引擎模块。保留工程根到每个必需模块的最短路径，供窗口解释锁定原因。
+    $previous = @{}
+    $pending = [Collections.Generic.Queue[string]]::new()
+    $roots = @($ProjectModules) + @('Launch')
+    if ($TargetType -eq 'Editor') { $roots += 'UnrealEd' }
+    foreach ($root in $roots) {
+        if ($root -and $References.ContainsKey($root) -and !$previous.ContainsKey($root)) { $previous[$root] = ''; $pending.Enqueue($root) }
+    }
+    while ($pending.Count) {
+        $name = $pending.Dequeue()
+        if ($owners.ContainsKey($name)) {
+            $path = $name
+            for ($parent = $previous[$name]; $parent; $parent = $previous[$parent]) { $path = "$parent → $path" }
+            $reason = "目标模块硬依赖：$path"
+            $modules[$name].LockReason = $reason
+            if (!$owners[$name].LockReason) { $owners[$name].LockReason = $reason }
+        }
+        foreach ($to in $References[$name]) {
+            if (!$previous.ContainsKey($to)) { $previous[$to] = $name; $pending.Enqueue($to) }
+        }
+    }
+
+    # 收缩没有插件归属的中间模块。遇到下一个插件即停，由窗口继续沿插件图展开，环路和共享基础模块只传播新增的边。
+    $through = @{}
+    $direct = @{}
+    $queued = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in $References.Keys) {
+        $edges = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($to in $References[$name]) {
+            if ($owners.ContainsKey($to)) { [void]$edges.Add($owners[$to].Name) }
+            else {
+                if (!$through.ContainsKey($to)) { $through[$to] = [Collections.Generic.List[string]]::new() }
+                $through[$to].Add($name)
+            }
+        }
+        $direct[$name] = $edges
+        if ($edges.Count -and !$owners.ContainsKey($name)) { [void]$queued.Add($name); $pending.Enqueue($name) }
+    }
+    while ($pending.Count) {
+        $name = $pending.Dequeue()
+        [void]$queued.Remove($name)
+        foreach ($from in $through[$name]) {
+            $edges = $direct[$from]
+            $before = $edges.Count
+            $edges.UnionWith($direct[$name])
+            if ($edges.Count -ne $before -and !$owners.ContainsKey($from) -and $queued.Add($from)) { $pending.Enqueue($from) }
+        }
+    }
+    foreach ($plugin in $Catalog) {
+        $linked = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        [void]$linked.Add($plugin.Name)
+        foreach ($link in $plugin.Links) { if ($link.Active) { [void]$linked.Add($link.Name) } }
+        foreach ($module in $plugin.Modules) {
+            foreach ($to in $direct[$module.Name]) {
+                if ($linked.Add($to)) { $plugin.Links.Add([pscustomobject]@{ Name = $to; Kind = 'Module'; Active = $true }) }
+            }
+        }
+    }
 }
 
 function Get-QBSelectionIssues($Catalog, [string[]]$DisabledPlugins, [string[]]$DisabledModules, $ModuleReferences, [string[]]$ProjectModuleNames) {

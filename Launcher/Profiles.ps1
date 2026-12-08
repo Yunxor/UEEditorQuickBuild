@@ -68,6 +68,30 @@ function ConvertTo-QBEditorArgument([string]$Value) {
     return $key + '"' + $escaped + '"'
 }
 
+function Get-QBTimingArguments([string]$Configuration, [string[]]$ExistingArguments) {
+    # 自己指定了录制目的地、通道或关闭 Trace 的运行项保留原行为，避免停止用户的 Insights 会话。
+    if ($ExistingArguments -match '^"?(?:-trace(?:file|host|store)?(?:=|$)|-notrace(?:=|$)|-ExecCmds=.*\bTrace\.)') { return }
+    if ($Configuration -notin 'Debug','DebugGame','Development','Shipping','Test') { $Configuration = 'Unknown' }
+    '-trace=cpu,bookmark'
+    "-tracefile=UEEditorQuickBuild/$Configuration/"
+    # UE 5.6 / 5.8 的 ParseExecCmdsFromCommandLine 会依次合并每个 ExecCmds。单独追加可保留原命令的引号和顺序。
+    '-ExecCmds=Trace.Stop'
+}
+
+function Get-QBIdeTimingChange([string]$Configuration, [string[]]$Arguments) {
+    $start = -1
+    for ($i = 0; $i + 3 -lt $Arguments.Count; $i++) {
+        if ($Arguments[$i] -eq '-trace=cpu,bookmark' -and $Arguments[$i+1] -match '^-tracefile=UEEditorQuickBuild/(?:DebugGame|Debug|Development|Test|Shipping|Unknown)/$' -and
+            $Arguments[$i+2] -eq '-ExecCmds=Trace.Stop' -and $Arguments[$i+3] -eq '-UEQBManagedTiming') { $start = $i; break }
+    }
+    # 先排除工具上次写入的完整参数组，再识别用户后来增加的 Insights 会话。只撤回带标记的原组。
+    $others = @(for ($i = 0; $i -lt $Arguments.Count; $i++) { if ($start -lt 0 -or $i -lt $start -or $i -ge $start + 4) { $Arguments[$i] } })
+    $wanted = @(Get-QBTimingArguments $Configuration $others)
+    if ($wanted.Count) { $wanted += '-UEQBManagedTiming' }
+    if ($start -ge 0 -and $wanted.Count -and $wanted[1] -eq $Arguments[$start+1]) { $start = -1; $wanted = @() }
+    [pscustomobject]@{ Start = $start; Arguments = $wanted }
+}
+
 function Invoke-QBProfileUpdate($Environment, [scriptblock]$Action) {
     $key = Get-QBProfileHash ([IO.Path]::GetFullPath($Environment.ProjectDir).TrimEnd('\', '/').ToUpperInvariant())
     $mutex = [Threading.Mutex]::new($false, "Local\UEEditorQuickBuild-Profile-$key")

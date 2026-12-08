@@ -1,0 +1,7 @@
+#define IDI_QB_APP 100
+#define IDD_QB_CHAIN 101
+#define IDD_QB_NAME 102
+#define IDC_QB_INTRO 1101
+#define IDC_QB_TEXT 1102
+#define IDC_QB_ALL 1103
+#define IDC_QB_ONE 1104
